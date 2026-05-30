@@ -1,0 +1,119 @@
+# MZ1312 Orchestrator — runtime config
+#
+# Edit nodes/, repos/, and services/ to match your fleet.
+# Skill routing uses the trigger keywords baked into each skill.
+
+default_skill: research
+default_node: null
+notify_on_deploy: true
+
+services:
+  - drifter
+  - oracle
+  - mosquitto
+  - sentient-core
+
+# Remote nodes — addressable from skills (ssh/mqtt)
+nodes:
+  garage-pi:
+    host: 192.168.1.42
+    user: pi
+    port: 22
+    key: ~/.ssh/mz1312_ed25519
+    repo: drifter
+    restart_cmd: sudo systemctl restart drifter
+    health_cmd: curl -fsS http://127.0.0.1:8000/health
+
+  jetson-orin:
+    host: 192.168.1.55
+    user: jetson
+    port: 22
+    key: ~/.ssh/mz1312_ed25519
+    repo: sentient-core
+    restart_cmd: sudo systemctl restart sentient-core
+    health_cmd: curl -fsS http://127.0.0.1:8080/health
+
+  edge-vm:
+    host: edge.mz1312.dev
+    user: ubuntu
+    port: 22
+    key: ~/.ssh/mz1312_ed25519
+    repo: oracle
+    restart_cmd: docker compose -f /srv/oracle/docker-compose.yml restart
+    health_cmd: curl -fsS http://127.0.0.1:8081/
+
+# Repos — used by deploy/review/research skills
+repos:
+  drifter:
+    local: ~/Documents/Github/drifter/drifter-repo
+    remote: /home/pi/drifter
+    branch: main
+    runtime: python
+
+  oracle:
+    local: ~/Documents/Github/oracle
+    remote: /srv/oracle
+    branch: main
+    runtime: static
+
+  unorthodoxed:
+    local: ~/Documents/Github/unorthodoxed
+    remote: /srv/unorthodoxed
+    branch: main
+    runtime: static
+
+  sentient-core:
+    local: ~/Documents/Github/sentient-core
+    remote: /home/jetson/sentient-core
+    branch: main
+    runtime: python
+
+  openfang:
+    local: ~/openfang
+    remote: /opt/openfang
+    branch: main
+    runtime: rust
+
+# Named workflows — invoke with: orchestrator.py task <name>
+workflows:
+  build-and-deploy-drifter:
+    parallel: false
+    steps:
+      - tool: bash
+        args:
+          command: ruff check src tests
+          cwd: ~/Documents/Github/drifter/drifter-repo
+      - tool: bash
+        args:
+          command: pytest -q
+          cwd: ~/Documents/Github/drifter/drifter-repo
+      - tool: git
+        args:
+          action: commit_push
+          repo: ~/Documents/Github/drifter/drifter-repo
+          message: "ci: orchestrator build-and-deploy"
+          branch: main
+      - tool: ssh
+        args:
+          node: garage-pi
+          command: cd /home/pi/drifter && git pull --ff-only && sudo systemctl restart drifter
+
+  health-check-fleet:
+    parallel: true
+    steps:
+      - tool: ssh
+        args: {node: garage-pi, command: curl -fsS http://127.0.0.1:8000/health}
+      - tool: ssh
+        args: {node: jetson-orin, command: curl -fsS http://127.0.0.1:8080/health}
+      - tool: ssh
+        args: {node: edge-vm, command: curl -fsS http://127.0.0.1:8081/}
+
+  oracle-sync:
+    parallel: false
+    steps:
+      - tool: git
+        args:
+          action: commit_push
+          repo: ~/Documents/Github/oracle
+          message: "chore: data refresh"
+          branch: main
